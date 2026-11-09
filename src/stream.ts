@@ -158,13 +158,22 @@ function nativeContent(content: NativeContentBlock[], piNames: Map<string, strin
 class EventTranslator {
   private readonly nativeToContent = new Map<number, number>();
   private sawContentEvent = false;
+  private readonly model: Model<any>;
+  private readonly output: AssistantMessage;
+  private readonly stream: AssistantMessageEventStream;
+  private readonly piNames: Map<string, string>;
 
   constructor(
-    private readonly model: Model<any>,
-    private readonly output: AssistantMessage,
-    private readonly stream: AssistantMessageEventStream,
-    private readonly piNames: Map<string, string>,
-  ) {}
+    model: Model<any>,
+    output: AssistantMessage,
+    stream: AssistantMessageEventStream,
+    piNames: Map<string, string>,
+  ) {
+    this.model = model;
+    this.output = output;
+    this.stream = stream;
+    this.piNames = piNames;
+  }
 
   event(event: AnthropicStreamEvent): void {
     switch (event.type) {
