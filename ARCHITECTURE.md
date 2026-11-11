@@ -80,8 +80,9 @@ tool execution. In particular, it:
   such as the "@-mentioned" notice for any `@token` in Pi's text, into its
   native system messages rather than user messages. If a request no longer
   lines up with Pi's history, the turn fails rather than sending a guess;
-- relies on replayed assistant frames carrying Pi's stored model id
-  (`message.model`). Claude Code drops signed thinking from replayed turns it
+- relies on replayed assistant frames carrying the model that answered
+  (`responseModel`, recorded from `message_start`, else Pi's stored
+  `message.model`). Claude Code drops signed thinking from replayed turns it
   cannot attribute to the running model (no tag, `default`, or another
   model), so without the tag every step re-reasons from scratch. Because the
   tag passes that filter, `prepareMessages` is the only guard against
