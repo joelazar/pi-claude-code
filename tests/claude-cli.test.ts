@@ -560,10 +560,14 @@ test("keeps four breakpoints when a system update follows Claude Code's marked u
           )
         : 0;
   assert.equal(count(rewritten), 4);
-  // The previous query ("two") and the final message keep the conversation markers.
+  // The previous query ("two") and the newest non-system message ("three") keep
+  // the conversation markers; the trailing system update moves on the next turn.
   const messages = rewritten.messages as Array<{ role: string; content: unknown }>;
   const marked = messages.flatMap((message, index) => (count(message.content) ? [index] : []));
-  assert.deepEqual(marked, [messages.findIndex((message) => contentHas(message, "two")), messages.length - 1]);
+  assert.deepEqual(marked, [
+    messages.findIndex((message) => contentHas(message, "two")),
+    messages.findIndex((message) => contentHas(message, "three")),
+  ]);
 });
 
 function contentHas(message: { content: unknown }, text: string): boolean {
