@@ -1178,3 +1178,41 @@ test("names the wait when a plan rate limit rejects the turn", async () => {
   });
   assert.match(limited.message, /status 429, .*, retry after 7(19\d|200)s\)$/);
 });
+
+test("auth checks share one claude auth status launch and retry diagnostics (#60)", { skip: process.platform === "win32" }, async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-claude-code-status-"));
+  try {
+    const log = join(root, "launches");
+    const script = join(root, "fake-claude.mjs");
+    await writeFile(
+      script,
+      `#!/usr/bin/env node
+import {appendFileSync} from "node:fs";
+appendFileSync(process.env.LAUNCH_LOG, "x");
+setTimeout(() => {
+  if (process.env.EMPTY_STATUS !== "1") console.log(JSON.stringify({loggedIn: true, subscriptionType: "max"}));
+}, 100);
+`,
+      "utf8",
+    );
+    await chmod(script, 0o755);
+    const launches = async () => (await readFile(log, "utf8").catch(() => "")).length;
+
+    const env = { PATH: process.env.PATH, PI_CLAUDE_CODE_COMMAND: script, LAUNCH_LOG: log };
+    const statuses = await Promise.all(Array.from({ length: 6 }, () => claudeCli.sharedClaudeStatus(env)));
+    assert.ok(statuses.every((status) => status.subscription));
+    assert.equal((await claudeCli.sharedClaudeStatus(env)).loggedIn, true);
+    assert.equal(await launches(), 1);
+
+    const aborted = new AbortController();
+    aborted.abort();
+    assert.throws(() => claudeCli.sharedClaudeStatus(env, aborted.signal));
+
+    const emptyEnv = { ...env, CLAUDE_CONFIG_DIR: root, EMPTY_STATUS: "1" };
+    assert.equal((await claudeCli.sharedClaudeStatus(emptyEnv)).diagnostic, true);
+    assert.equal((await claudeCli.sharedClaudeStatus(emptyEnv)).diagnostic, true);
+    assert.equal(await launches(), 3);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

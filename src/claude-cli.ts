@@ -270,6 +270,57 @@ export async function getClaudeStatus(
   };
 }
 
+function statusCacheKey(env: Record<string, string | undefined>): string {
+  return JSON.stringify([
+    configuredCommand(env),
+    envValue(env, "PATH"),
+    envValue(env, "HOME") ?? envValue(env, "USERPROFILE"),
+    env.CLAUDE_CONFIG_DIR,
+    envValue(env, POWERSHELL_ENV),
+  ]);
+}
+
+const SHARED_STATUS_TTL_MS = 10_000;
+const sharedStatusCache = new Map<string, { status: Promise<ClaudeStatus>; expires: number }>();
+
+/**
+ * `getClaudeStatus` for Pi's auth checks. Pi runs `check()` dozens of times
+ * while starting, once per provider or model registration by any extension, so
+ * concurrent callers share one `claude auth status` launch and a conclusive
+ * answer is reused briefly. Diagnostic answers are dropped so the next check
+ * launches again.
+ */
+export function sharedClaudeStatus(
+  envInput: Record<string, string | undefined>,
+  signal?: AbortSignal,
+): Promise<ClaudeStatus> {
+  signal?.throwIfAborted();
+  const env = claudeEnvironment(envInput);
+  const key = statusCacheKey(env);
+  let entry = sharedStatusCache.get(key);
+  if (!entry || entry.expires <= Date.now()) {
+    // No caller signal: one caller aborting must not fail the others sharing it.
+    const status = getClaudeStatus(env);
+    const created = { status, expires: Number.POSITIVE_INFINITY };
+    entry = created;
+    sharedStatusCache.set(key, created);
+    const drop = () => {
+      if (sharedStatusCache.get(key) === created) sharedStatusCache.delete(key);
+    };
+    status.then((result) => {
+      if (result.diagnostic) drop();
+      else created.expires = Date.now() + SHARED_STATUS_TTL_MS;
+    }, drop);
+  }
+  if (!signal) return entry.status;
+  const shared = entry.status;
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    shared.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
+}
+
 const READY_STATUS_TTL_MS = 60_000;
 const readyStatusCache = new Map<string, { command: string; expires: number }>();
 
@@ -283,13 +334,7 @@ async function readyClaudeCommand(
   signal?: AbortSignal,
 ): Promise<string> {
   const env = claudeEnvironment(envInput);
-  const key = JSON.stringify([
-    configuredCommand(env),
-    envValue(env, "PATH"),
-    envValue(env, "HOME") ?? envValue(env, "USERPROFILE"),
-    env.CLAUDE_CONFIG_DIR,
-    envValue(env, POWERSHELL_ENV),
-  ]);
+  const key = statusCacheKey(env);
   const cached = readyStatusCache.get(key);
   if (cached && cached.expires > Date.now()) return cached.command;
 
