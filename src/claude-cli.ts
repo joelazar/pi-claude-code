@@ -1682,7 +1682,9 @@ export async function runClaudeRequest(input: RunClaudeInput): Promise<RunClaude
         void expireProcess(acquired.sessionId!, acquired.worker);
       });
     } else {
-      await discardProcess(acquired);
+      // Closing waits for Claude Code to exit after SIGTERM (about a second);
+      // the reply must not wait for it.
+      void discardProcess(acquired).catch(() => {});
     }
     return output;
   } catch (error) {
