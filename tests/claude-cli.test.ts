@@ -40,9 +40,11 @@ function rewrite(
   frames: NativeFrame[],
   initialSystemMessages?: unknown[],
   injections?: Parameters<typeof rewriteInitialRequest>[3],
+  preceding?: Parameters<typeof rewriteInitialRequest>[4],
+  onTrailing?: Parameters<typeof rewriteInitialRequest>[5],
 ): WireMessage[] {
   const body = Buffer.from(JSON.stringify({ messages: wire }));
-  return (JSON.parse(rewriteInitialRequest(body, frames, initialSystemMessages, injections).toString("utf8")) as {
+  return (JSON.parse(rewriteInitialRequest(body, frames, initialSystemMessages, injections, preceding, onTrailing).toString("utf8")) as {
     messages: WireMessage[];
   }).messages;
 }
@@ -147,7 +149,7 @@ test("drops a repeated date reminder without captured system messages", () => {
   );
 });
 
-test("moves a new date reminder to the end so warm and fresh turns share a prefix", () => {
+test("keeps a new date reminder where it was sent so earlier thinking stays valid", () => {
   const environment = { role: "system", content: "environment reminder\nToday's date is 2026-11-25." };
   const date = { role: "system", content: "Today's date is 2026-11-26." };
   const first = { role: "user", content: [text("first")] };
@@ -157,26 +159,36 @@ test("moves a new date reminder to the end so warm and fresh turns share a prefi
   const third = { role: "user", content: [text("third")] };
   const history = [first, answer, second, reply, third];
 
-  // The first turn after midnight: Claude Code appends the new date.
-  const before = rewrite([first, environment, answer, second, date], framesFor([first, answer, second]), [environment]);
-  // A warm process keeps the reminder where that turn ended; a fresh one appends it again.
-  const warm = rewrite([first, environment, answer, second, date, reply, third], framesFor(history), [environment]);
-  const fresh = rewrite([first, environment, answer, second, reply, third, date], framesFor(history), [environment]);
+  // The first turn after midnight: Claude Code appends the new date, and "reply"
+  // records that it was generated after it.
+  let trailing: unknown[] | undefined;
+  const before = rewrite(
+    [first, environment, answer, second, date],
+    framesFor([first, answer, second]),
+    [environment],
+    undefined,
+    undefined,
+    (messages) => (trailing = messages),
+  );
+  assert.deepEqual(trailing, [date]);
+  const preceding = [{ beforeAssistant: 1, messages: trailing! }];
 
-  assert.deepEqual(warm, fresh);
-  assert.deepEqual(withoutMarkers(warm.at(-1)), date);
-  assert.deepEqual(withoutMarkers(warm.slice(0, before.length - 1)), withoutMarkers(before.slice(0, -1)));
+  // A warm process keeps the reminder where that turn ended; a fresh one appends
+  // it after the newest message. Both must keep it before "reply".
+  const warm = rewrite([first, environment, answer, second, date, reply, third], framesFor(history), [environment], undefined, preceding);
+  const fresh = rewrite([first, environment, answer, second, reply, third, date], framesFor(history), [environment], undefined, preceding);
 
-  // The previous turn cached up to its last user message, which this turn marks too.
-  const marked = (messages: WireMessage[]) =>
-    messages.flatMap((message, index) =>
-      Array.isArray(message.content) && message.content.some((block: Block) => block.cache_control) ? [index] : [],
-    );
-  assert.deepEqual(marked(before), [3]);
-  assert.deepEqual(marked(warm), [3, 5]);
+  assert.deepEqual(withoutMarkers(warm), withoutMarkers(fresh));
+  assert.deepEqual(withoutMarkers(warm.slice(0, before.length)), withoutMarkers(before));
+  assert.equal(warm.length, before.length + 2);
+
+  assert.throws(
+    () => rewrite([first, environment, answer, second, date], framesFor([first, answer, second]), [environment], undefined, preceding),
+    /lost an assistant boundary needed by system history/,
+  );
 });
 
-test("keeps only the newest date reminder and the rest of its system message", () => {
+test("keeps every date reminder in place and drops only repeats", () => {
   const environment = { role: "system", content: "environment reminder\nToday's date is 2026-11-25." };
   const canonical = [
     { role: "user", content: [text("first")] },
@@ -193,7 +205,7 @@ test("keeps only the newest date reminder and the rest of its system message", (
     { role: "system", content: [text("Today's date is 2026-11-26."), text("parallel tool nudge")] },
     canonical[3]!,
     canonical[4]!,
-    { role: "system", content: "Today's date is 2026-11-27." },
+    { role: "system", content: "Today's date is 2026-11-26." },
   ];
 
   assert.deepEqual(withoutMarkers(rewrite(wire, framesFor(canonical), [environment])), [
@@ -201,10 +213,9 @@ test("keeps only the newest date reminder and the rest of its system message", (
     environment,
     canonical[1],
     canonical[2],
-    { role: "system", content: [text("parallel tool nudge")] },
+    { role: "system", content: [text("Today's date is 2026-11-26."), text("parallel tool nudge")] },
     canonical[3],
     canonical[4],
-    { role: "system", content: "Today's date is 2026-11-27." },
   ]);
 });
 

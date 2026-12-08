@@ -22,6 +22,7 @@ import type { AnthropicStreamEvent, NativeContentBlock, NativeMessage, NativeUsa
 import {
   buildExtraBody,
   getInitialSystemMessages,
+  getPrecedingSystemMessages,
   makeReplayDiagnostic,
   NATIVE_TOOL_CHANGES_BETA,
   prepareFrames,
@@ -200,6 +201,7 @@ class EventTranslator {
     message: NativeMessage,
     usage: NativeUsage,
     initialSystemMessages?: unknown[],
+    precedingSystemMessages?: unknown[],
   ): void {
     const authoritative = nativeContent(message.content);
     if (!this.sawContentEvent) {
@@ -216,7 +218,7 @@ class EventTranslator {
     this.output.errorMessage = mapped.errorMessage;
     this.output.diagnostics = [
       ...(this.output.diagnostics ?? []),
-      makeReplayDiagnostic(message, this.output, initialSystemMessages) as never,
+      makeReplayDiagnostic(message, this.output, initialSystemMessages, precedingSystemMessages) as never,
     ];
   }
 
@@ -365,6 +367,7 @@ export function streamClaudeCode(
       const tools = getCurrentTools(transcript.messages);
       const frames = prepareFrames(transcript.messages);
       const initialSystemMessages = getInitialSystemMessages(transcript.messages);
+      const precedingSystemMessages = getPrecedingSystemMessages(transcript.messages);
       const preparedTools = prepareTools(tools);
       // Claude Code otherwise caps output at its own default, far below the model's limit.
       const maxTokens = options?.maxTokens ?? (model.maxTokens > 0 ? model.maxTokens : undefined);
@@ -387,12 +390,18 @@ export function streamClaudeCode(
         timeoutMs: options?.timeoutMs,
         env: options?.env,
         initialSystemMessages,
+        precedingSystemMessages,
         nativeSystemInjections: nativeTranscript?.systemInjections,
         betas: nativeTranscript ? [NATIVE_TOOL_CHANGES_BETA] : undefined,
         sessionId: options?.cacheRetention === "none" ? undefined : options?.sessionId,
         onEvent: (event) => translator.event(event),
       });
-      translator.finish(response.message, response.usage, response.initialSystemMessages);
+      translator.finish(
+        response.message,
+        response.usage,
+        response.initialSystemMessages,
+        response.precedingSystemMessages,
+      );
       output.providerThinkingLevel = options?.reasoning;
       output.diagnostics = [
         ...(output.diagnostics ?? []),

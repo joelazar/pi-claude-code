@@ -34,6 +34,12 @@ export interface NativeSystemInjection {
   content: Array<Record<string, unknown>>;
 }
 
+/** Claude Code's own system messages that sat right before an assistant turn when it was generated. */
+export interface PrecedingSystemMessages {
+  beforeAssistant: number;
+  messages: unknown[];
+}
+
 export interface NativeTranscriptPlan {
   requestTools: Array<Record<string, unknown>>;
   systemInjections: NativeSystemInjection[];
@@ -44,6 +50,7 @@ interface ReplayCarrier {
   message: NativeMessage;
   projection: AssistantProjection;
   initialSystemMessages?: unknown[];
+  precedingSystemMessages?: unknown[];
 }
 
 interface AssistantProjection {
@@ -185,6 +192,19 @@ export function getInitialSystemMessages(messages: Message[]): unknown[] | undef
     if (value) return clone(value);
   }
   return undefined;
+}
+
+/** Where each replayed assistant turn first saw Claude Code's trailing system messages, by native assistant ordinal. */
+export function getPrecedingSystemMessages(messages: Message[]): PrecedingSystemMessages[] {
+  const anchors: PrecedingSystemMessages[] = [];
+  let assistantOrdinal = 0;
+  for (const message of messages) {
+    if (message.role !== "assistant" || assistantContent(message).length === 0) continue;
+    const preceding = replayCarrier(message)?.precedingSystemMessages;
+    if (preceding?.length) anchors.push({ beforeAssistant: assistantOrdinal, messages: clone(preceding) });
+    assistantOrdinal += 1;
+  }
+  return anchors;
 }
 
 function projectionsEqual(left: AssistantProjection, right: AssistantProjection): boolean {
@@ -458,6 +478,14 @@ export function prepareNativeTranscript(
   };
 }
 
+// Copied from pi-ai's `api/simple-options`. Pi's extension loader maps only the pi-ai root, `/compat`,
+// `/models`, `/oauth` and `/providers/all` to its own copy, and installed packages get no peer copy,
+// so that subpath does not resolve at runtime.
+const DEFAULT_THINKING_BUDGETS = { minimal: 1024, low: 2048, medium: 8192, high: 16384 };
+const MIN_ANSWER_TOKENS = 1024;
+// Anthropic rejects a smaller `budget_tokens`.
+const MIN_THINKING_BUDGET = 1024;
+
 export function buildExtraBody(
   modelId: string,
   nativeTools: Array<Record<string, unknown>>,
@@ -466,10 +494,23 @@ export function buildExtraBody(
   const body: Record<string, unknown> = { tools: nativeTools };
   if (options?.maxTokens !== undefined) body.max_tokens = options.maxTokens;
 
-  if (options?.reasoning) {
-    if (supportsAdaptiveThinking(modelId)) body.thinking = { type: "adaptive", display: "summarized" };
+  if (options?.reasoning && supportsAdaptiveThinking(modelId)) {
+    body.thinking = { type: "adaptive", display: "summarized" };
     body.output_config = {
       effort: options.reasoning === "minimal" ? "low" : options.reasoning,
+    };
+  } else if (options?.reasoning) {
+    // Models without adaptive thinking (Haiku 4.5) reject `effort` and take a token budget.
+    const level = options.reasoning === "xhigh" || options.reasoning === "max" ? "high" : options.reasoning;
+    const budget = { ...DEFAULT_THINKING_BUDGETS, ...options.thinkingBudgets }[level];
+    if (options.maxTokens !== undefined && options.maxTokens <= MIN_THINKING_BUDGET + MIN_ANSWER_TOKENS) {
+      throw new Error(`maxTokens ${options.maxTokens} leaves no room for a thinking budget on ${modelId}`);
+    }
+    const answerRoom = options.maxTokens === undefined ? budget : options.maxTokens - MIN_ANSWER_TOKENS;
+    body.thinking = {
+      type: "enabled",
+      budget_tokens: Math.max(MIN_THINKING_BUDGET, Math.min(budget, answerRoom)),
+      display: "summarized",
     };
   } else if (!supportsDisabledThinking(modelId)) {
     // Models such as Opus 5.5 reject `disabled`; use the lowest adaptive effort instead.
@@ -487,6 +528,7 @@ export function makeReplayDiagnostic(
   message: NativeMessage,
   output: AssistantMessage,
   initialSystemMessages?: unknown[],
+  precedingSystemMessages?: unknown[],
 ) {
   return {
     type: NATIVE_REPLAY_DIAGNOSTIC,
@@ -497,6 +539,7 @@ export function makeReplayDiagnostic(
         message: clone(message),
         projection: assistantProjection(output),
         ...(initialSystemMessages ? { initialSystemMessages: clone(initialSystemMessages) } : {}),
+        ...(precedingSystemMessages?.length ? { precedingSystemMessages: clone(precedingSystemMessages) } : {}),
       },
     },
   };

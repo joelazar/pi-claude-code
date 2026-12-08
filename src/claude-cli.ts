@@ -19,7 +19,7 @@ import type {
   NativeResult,
   NativeUsage,
 } from "./native-types.ts";
-import type { NativeSystemInjection, ToolManifestEntry } from "./transcript.ts";
+import type { NativeSystemInjection, PrecedingSystemMessages, ToolManifestEntry } from "./transcript.ts";
 
 export const INSTALL_HINT =
   "Claude Code is not installed. Install it with `npm install -g @anthropic-ai/claude-code` " +
@@ -58,6 +58,8 @@ export interface RunClaudeInput {
   upstreamUrl?: string;
   /** Native system messages Claude Code injected immediately after that user message. */
   initialSystemMessages?: unknown[];
+  /** Claude Code's own system messages to restore before the assistant turns that first saw them. */
+  precedingSystemMessages?: PrecedingSystemMessages[];
   /** Pi system/tool deltas to restore at their historical assistant boundaries. */
   nativeSystemInjections?: NativeSystemInjection[];
   /** Beta features appended to Claude Code's own request header by the turn relay. */
@@ -78,6 +80,8 @@ export interface RunClaudeOutput {
     requestId?: string;
   };
   initialSystemMessages?: unknown[];
+  /** Claude Code's trailing system messages this turn's response was generated after. */
+  precedingSystemMessages?: unknown[];
   /** Latest plan-limit status Claude Code reported for this turn. */
   rateLimit?: RateLimitInfo;
 }
@@ -738,16 +742,7 @@ function requestMessages(body: Buffer | undefined): NativeRequestMessage[] | und
 function deriveInitialSystemMessages(body: Buffer | undefined): unknown[] | undefined {
   const messages = requestMessages(body);
   if (messages?.[0]?.role !== "user") return undefined;
-  let end = 1;
-  while (messages[end]?.role === "system") end += 1;
-  const systems = messages.slice(1, end);
-
-  // A replayed history from an older carrier has the date reminder at the
-  // moving tail rather than in the initial environment reminder. Snapshot it
-  // beside the environment so the next request has a stable prefix.
-  let trailingStart = messages.length;
-  while (trailingStart > end && messages[trailingStart - 1]?.role === "system") trailingStart -= 1;
-  if (trailingStart < messages.length) systems.push(...messages.slice(trailingStart));
+  const systems = messages.slice(1, leadingSystemEnd(messages));
   return systems.length ? structuredClone(systems) : undefined;
 }
 
@@ -804,9 +799,10 @@ function setReplayCacheBreakpoints(messages: NativeRequestMessage[]): void {
     setCacheBreakpoint(messages[userIndexes.at(-2)!]!);
   }
 
-  // The final breakpoint goes on the newest non-system message. A date reminder
-  // after it moves to the new end on the next turn, so a breakpoint on it would
-  // cache a prefix that the next turn cannot read.
+  // The final breakpoint goes on the newest non-system message. A fresh replay
+  // appends the date reminder after the newest message while a warm process
+  // keeps it in place, so a breakpoint on it would cache a prefix only one
+  // layout can read.
   const finalIndex = messages.findLastIndex((message) => message.role !== "system");
   for (const message of messages.slice(finalIndex + 1)) {
     message.content = withoutCacheControl(message.content);
@@ -1020,26 +1016,30 @@ function dateReminderText(block: unknown): string | undefined {
 }
 
 /**
- * Move Claude Code's newest date reminder to the end of the request. After the
- * date changes, the reminder no longer repeats the leading block, and a warm
- * process keeps it where its previous request ended while a fresh one appends
- * it after the newest message. At the end, after the final cache breakpoint,
- * both layouts share the prefix and the model still learns the new date.
- * Older date reminders past the leading block, and one that repeats the
- * leading block, are dropped.
+ * Keep each date reminder where Claude Code first sent it and drop only repeats
+ * of a date the request already carries. Signed thinking binds to every message
+ * before it, so moving or deleting a reminder that precedes an assistant turn
+ * invalidates that turn's thinking on models that check the history.
  */
-function withDateReminderAtEnd(messages: NativeRequestMessage[]): NativeRequestMessage[] {
+function withoutRepeatedDateReminders(messages: NativeRequestMessage[]): NativeRequestMessage[] {
   const leadingEnd = leadingSystemEnd(messages);
-  const dates: string[] = [];
-  const output = messages.flatMap((message, index) => {
+  const leadingText = leadingSystemText(messages);
+  const seen = new Set<string>();
+
+  return messages.flatMap((message, index) => {
     const blocks = typeof message.content === "string" ? [{ type: "text", text: message.content }] : message.content;
 
     if (index < leadingEnd || message.role !== "system" || !Array.isArray(blocks)) {
       return [message];
     }
 
-    const rest = blocks.filter((block) => dateReminderText(block) === undefined);
-    dates.push(...blocks.map(dateReminderText).filter((date) => date !== undefined));
+    const rest = blocks.filter((block) => {
+      const date = dateReminderText(block);
+      if (date === undefined) return true;
+      if (leadingText.includes(date) || seen.has(date)) return false;
+      seen.add(date);
+      return true;
+    });
 
     if (rest.length === blocks.length) {
       return [message];
@@ -1047,14 +1047,48 @@ function withDateReminderAtEnd(messages: NativeRequestMessage[]): NativeRequestM
 
     return rest.length ? [{ ...message, content: rest }] : [];
   });
+}
 
-  const newest = dates.at(-1);
-
-  if (!newest || leadingSystemText(messages).includes(newest)) {
-    return output;
+/**
+ * Put back Claude Code's system messages before each assistant turn that was
+ * generated after them. A warm process still has them there; a fresh replay
+ * appends them after the newest message instead, which would change the prefix
+ * that turn's signed thinking binds to. The tail copy of a date reminder is
+ * then dropped as a repeat.
+ */
+function restorePrecedingSystemMessages(
+  messages: NativeRequestMessage[],
+  anchors: PrecedingSystemMessages[],
+): NativeRequestMessage[] {
+  const byAssistant = new Map(anchors.map((anchor) => [anchor.beforeAssistant, anchor.messages]));
+  const leadingEnd = leadingSystemEnd(messages);
+  const output: NativeRequestMessage[] = [];
+  let assistantOrdinal = 0;
+  for (const message of messages) {
+    if (message.role === "assistant") {
+      const preceding = byAssistant.get(assistantOrdinal);
+      if (preceding) {
+        while (output.length > leadingEnd && output.at(-1)?.role === "system") output.pop();
+        output.push(...(structuredClone(preceding) as NativeRequestMessage[]));
+        byAssistant.delete(assistantOrdinal);
+      }
+      assistantOrdinal += 1;
+    }
+    output.push(message);
   }
+  if (byAssistant.size > 0) throw new Error("Claude Code request lost an assistant boundary needed by system history");
+  return output;
+}
 
-  return [...output, { role: "system", content: newest }];
+/** Claude Code's system messages after the newest non-system message, outside the leading block. */
+function trailingSystemMessages(messages: NativeRequestMessage[]): unknown[] | undefined {
+  const leadingEnd = leadingSystemEnd(messages);
+  let start = messages.length;
+  while (start > leadingEnd && messages[start - 1]?.role === "system") start -= 1;
+  if (start === messages.length) return undefined;
+  return messages
+    .slice(start)
+    .map((message) => ({ ...message, content: withoutCacheControl(message.content) }));
 }
 
 export function rewriteInitialRequest(
@@ -1062,6 +1096,8 @@ export function rewriteInitialRequest(
   frames: NativeFrame[],
   initialSystemMessages: unknown[] | undefined,
   nativeSystemInjections?: NativeSystemInjection[],
+  precedingSystemMessages?: PrecedingSystemMessages[],
+  onTrailingSystemMessages?: (messages: unknown[] | undefined) => void,
 ): Buffer {
   const payload = JSON.parse(body.toString("utf8")) as {
     messages?: NativeRequestMessage[];
@@ -1084,8 +1120,11 @@ export function rewriteInitialRequest(
     messages.splice(1, systemEnd - 1, ...(structuredClone(initialSystemMessages) as NativeRequestMessage[]));
   }
   if (messages) {
-    messages = withDateReminderAtEnd(withoutRepeatedSystemMessages(messages));
+    messages = withoutRepeatedSystemMessages(messages);
+    if (precedingSystemMessages?.length) messages = restorePrecedingSystemMessages(messages, precedingSystemMessages);
+    messages = withoutRepeatedDateReminders(messages);
     payload.messages = messages;
+    onTrailingSystemMessages?.(trailingSystemMessages(messages));
   }
 
   if (nativeSystemInjections) {
@@ -1351,9 +1390,18 @@ class ClaudeProcess {
       if (event.type === "message_stop") sawMessageStop = true;
       input.onEvent?.(event);
     };
+    let precedingSystemMessages: unknown[] | undefined;
     this.relay.beginTurn(
       deliver,
-      (body) => rewriteInitialRequest(body, input.frames, input.initialSystemMessages, input.nativeSystemInjections),
+      (body) =>
+        rewriteInitialRequest(
+          body,
+          input.frames,
+          input.initialSystemMessages,
+          input.nativeSystemInjections,
+          input.precedingSystemMessages,
+          (messages) => (precedingSystemMessages = messages),
+        ),
       input.betas,
     );
 
@@ -1481,6 +1529,7 @@ class ClaudeProcess {
         },
         initialSystemMessages:
           input.initialSystemMessages ?? deriveInitialSystemMessages(this.relay.originalRequestBody),
+        precedingSystemMessages,
         rateLimit,
       };
     } finally {

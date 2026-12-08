@@ -91,8 +91,9 @@ tool execution. In particular, it:
   more, smaller steps;
 - records Claude Code's initial native system messages (environment, date),
   then restores their stable layout during full-history replay. When the date
-  changes during a session, it moves the newest date reminder to the end of the
-  request and drops older ones, so warm and fresh turns share a prefix. It also
+  changes during a session, it keeps each date reminder where Claude Code first
+  sent it and drops only repeats, since signed thinking binds to every message
+  before it. It also
   adjusts cache breakpoints so tool rounds do not continually invalidate the
   prompt-cache prefix, and keeps the final breakpoint off trailing system
   messages;

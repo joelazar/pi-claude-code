@@ -281,6 +281,21 @@ test("normalizes tool schemas and builds native generation fields", () => {
     thinking: { type: "adaptive", display: "summarized" },
     output_config: { effort: "low" },
   });
+  // Haiku 4.5 has no adaptive thinking and rejects `effort`.
+  assert.deepEqual(buildExtraBody("claude-haiku-4-5-20251001", [], { reasoning: "xhigh", maxTokens: 64_000 }), {
+    tools: [],
+    max_tokens: 64_000,
+    thinking: { type: "enabled", budget_tokens: 16_384, display: "summarized" },
+  });
+  assert.deepEqual(buildExtraBody("claude-haiku-4-5-20251001", [], { reasoning: "medium", maxTokens: 4096 }), {
+    tools: [],
+    max_tokens: 4096,
+    thinking: { type: "enabled", budget_tokens: 3072, display: "summarized" },
+  });
+  assert.throws(
+    () => buildExtraBody("claude-haiku-4-5-20251001", [], { reasoning: "low", maxTokens: 2048 }),
+    /leaves no room for a thinking budget/,
+  );
   assert.deepEqual(buildExtraBody("claude-haiku-4-5-20251001", [], {}), {
     tools: [],
     thinking: { type: "disabled" },
