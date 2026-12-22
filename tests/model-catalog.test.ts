@@ -12,17 +12,25 @@ test("fallback catalog matches Claude Code's selectable model families", () => {
     CLAUDE_CODE_MODELS.map((model) => model.id),
     [
       "default",
-      "claude-opus-5-5",
+      "claude-opus-5-6",
       "claude-fable-5-2",
-      "claude-sonnet-5-5",
+      "claude-sonnet-5-6",
       "claude-haiku-5-5",
+      "claude-opus-5-5",
+      "claude-sonnet-5-5",
     ],
   );
+  assert.equal(CLAUDE_CODE_MODELS.find((model) => model.id === "claude-opus-5-6")?.name, "Claude Opus 5.6");
+  assert.equal(CLAUDE_CODE_MODELS.find((model) => model.id === "claude-sonnet-5-6")?.name, "Claude Sonnet 5.6");
   assert.equal(nativeModel("default"), "default");
-  assert.equal(nativeModel("claude-opus-5-5"), "opus[1m]");
-  assert.equal(nativeModel("claude-sonnet-5-5"), "sonnet");
+  assert.equal(nativeModel("claude-opus-5-6"), "opus");
+  assert.equal(nativeModel("claude-sonnet-5-6"), "sonnet");
+  assert.equal(nativeModel("claude-opus-5-5"), "claude-opus-5-5");
+  assert.equal(nativeModel("claude-sonnet-5-5"), "claude-sonnet-5-5");
   assert.equal(nativeModel("claude-haiku-5-5"), "haiku");
   assert.equal(supportsNativeToolChanges("default"), true);
+  assert.equal(supportsNativeToolChanges("claude-opus-5-6"), true);
+  assert.equal(supportsNativeToolChanges("claude-sonnet-5-6"), true);
   assert.equal(supportsNativeToolChanges("claude-opus-5-5"), true);
   assert.equal(supportsNativeToolChanges("claude-fable-5-2"), true);
   assert.equal(supportsNativeToolChanges("claude-sonnet-5-5"), true);

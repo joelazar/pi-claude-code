@@ -16,6 +16,8 @@ export interface DiscoveredClaudeModel {
   supportsAdaptiveThinking?: boolean;
   supportsFastMode?: boolean;
   supportsAutoMode?: boolean;
+  /** Reported by Claude Code 2.1.35x+; false for models that reject `thinking: disabled`. */
+  supportsThinkingOff?: boolean;
 }
 
 // Pi exposes providers/all to extensions, but not individual generated model files.
@@ -27,66 +29,93 @@ const NATIVE_TOOL_CHANGES_BY_ID = new Map<string, boolean>();
 const ADAPTIVE_THINKING_BY_ID = new Map<string, boolean>();
 const DISABLED_THINKING_BY_ID = new Map<string, boolean>();
 
+// Mirrors Claude Code 2.1.354's catalog; used until live discovery answers.
 const FALLBACK_DISCOVERY: DiscoveredClaudeModel[] = [
   {
     value: "default",
-    resolvedModel: "claude-opus-5-5[1m]",
+    resolvedModel: "claude-opus-5-6",
     displayName: "Default (recommended)",
-    description: "Opus 5.5 with 1M context · Best for everyday, complex tasks",
+    description: "Opus 5.6 · For complex work and everyday tasks",
     supportsEffort: true,
     supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
     supportsAdaptiveThinking: true,
-    supportsFastMode: true,
     supportsAutoMode: true,
+    supportsThinkingOff: false,
   },
   {
-    value: "opus[1m]",
-    resolvedModel: "claude-opus-5-5[1m]",
-    displayName: "Opus (1M context)",
-    description: "Opus 5.5 with 1M context · Best for everyday, complex tasks",
+    value: "opus",
+    resolvedModel: "claude-opus-5-6",
+    displayName: "Opus 5.6",
+    description: "For complex work and everyday tasks",
     supportsEffort: true,
     supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
     supportsAdaptiveThinking: true,
-    supportsFastMode: true,
     supportsAutoMode: true,
+    supportsThinkingOff: false,
   },
   {
-    value: "claude-fable-5-2[1m]",
+    value: "fable",
     resolvedModel: "claude-fable-5-2",
-    displayName: "Fable",
-    description: "Fable 5.2 · Most capable for the hardest and longest-running tasks",
+    displayName: "Fable 5.2",
+    description: "For your toughest challenges",
     supportsEffort: true,
     supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
     supportsAdaptiveThinking: true,
+    supportsFastMode: true,
     supportsAutoMode: true,
+    supportsThinkingOff: false,
   },
   {
     value: "sonnet",
-    resolvedModel: "claude-sonnet-5-5",
-    displayName: "Sonnet",
-    description: "Sonnet 5.5 · Efficient for routine tasks",
+    resolvedModel: "claude-sonnet-5-6",
+    displayName: "Sonnet 5.6",
+    description: "Most efficient for simpler tasks",
     supportsEffort: true,
     supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
     supportsAdaptiveThinking: true,
     supportsAutoMode: true,
+    supportsThinkingOff: false,
   },
   {
     value: "haiku",
     resolvedModel: "claude-haiku-5-5",
-    displayName: "Haiku",
-    description: "Haiku 5.5 · Fastest for quick answers",
+    displayName: "Haiku 5.5",
+    description: "Fastest for quick answers",
     supportsEffort: true,
     supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
     supportsAdaptiveThinking: true,
     supportsAutoMode: true,
+    supportsThinkingOff: false,
+  },
+  {
+    value: "claude-opus-5-5",
+    resolvedModel: "claude-opus-5-5",
+    displayName: "Opus 5.5",
+    description: "For complex work and everyday tasks",
+    supportsEffort: true,
+    supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+    supportsAdaptiveThinking: true,
+    supportsAutoMode: true,
+    supportsThinkingOff: false,
+  },
+  {
+    value: "claude-sonnet-5-5",
+    resolvedModel: "claude-sonnet-5-5",
+    displayName: "Sonnet 5.5",
+    description: "Most efficient for simpler tasks",
+    supportsEffort: true,
+    supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+    supportsAdaptiveThinking: true,
+    supportsAutoMode: true,
+    supportsThinkingOff: false,
   },
 ];
 
 const ALIASES: Record<string, string> = {
-  sonnet: "claude-sonnet-5-5",
+  sonnet: "claude-sonnet-5-6",
   haiku: "claude-haiku-5-5",
   "claude-haiku-4-5": "claude-haiku-4-5-20251001",
-  opus: "claude-opus-5-5",
+  opus: "claude-opus-5-6",
   fable: "claude-fable-5-2",
 };
 
@@ -147,9 +176,11 @@ export function modelFromDiscovery(info: DiscoveredClaudeModel): ClaudeCodeModel
   ADAPTIVE_THINKING_BY_ID.set(id, info.supportsAdaptiveThinking === true);
   DISABLED_THINKING_BY_ID.set(
     id,
-    // Pi marks models that reject `thinking.type: disabled` with `off: null`. Unknown
-    // adaptive models are assumed to be newer and therefore unable to disable thinking.
-    builtin ? builtin.thinkingLevelMap?.off !== null : info.supportsAdaptiveThinking !== true,
+    // Prefer Claude Code's own answer. Otherwise Pi marks models that reject
+    // `thinking.type: disabled` with `off: null`, and unknown adaptive models are
+    // assumed to be newer and therefore unable to disable thinking.
+    info.supportsThinkingOff ??
+      (builtin ? builtin.thinkingLevelMap?.off !== null : info.supportsAdaptiveThinking !== true),
   );
   return builtin ? fromBuiltin(info, id, builtin) : fallbackModel(info, id);
 }
