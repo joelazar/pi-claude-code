@@ -532,3 +532,15 @@ test("skips Claude Code's (no content) placeholder turn, with and without a carr
     assert.deepEqual(frames.map((frame) => frame.type), ["user"]);
   }
 });
+
+test("keeps consecutive user texts apart when they share one native message (#63)", () => {
+  const frames = prepareFrames([
+    { role: "user", content: "list /tmp/foo", timestamp: 0 },
+    { role: "user", content: [{ type: "text", text: "status: 3 notes" }], timestamp: 1 },
+  ]);
+  assert.equal(frames.length, 1);
+  assert.deepEqual(frames[0]!.message.content, [
+    { type: "text", text: "list /tmp/foo" },
+    { type: "text", text: "\n\nstatus: 3 notes" },
+  ]);
+});

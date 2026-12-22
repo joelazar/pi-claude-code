@@ -333,6 +333,13 @@ export function prepareFrames(messages: Message[]): NativeFrame[] {
     if (blocks.length === 0) continue;
     const previous = frames.at(-1);
     if (role === "user" && previous?.type === "user") {
+      // Adjacent text blocks read as one string. A separate blank block would not
+      // help: Claude Code drops those.
+      const last = previous.message.content.at(-1) as { type?: string } | undefined;
+      const [first, ...rest] = blocks as Array<{ type?: string; text?: string }>;
+      if (last?.type === "text" && first?.type === "text" && !/^\s/u.test(first.text ?? "")) {
+        blocks = [{ ...first, text: `\n\n${first.text}` }, ...rest];
+      }
       previous.message.content.push(...blocks);
     } else {
       frames.push({ type: role, message: { role, content: blocks, ...(model && { model }) } });
