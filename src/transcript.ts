@@ -271,7 +271,17 @@ function canonicalAssistantContent(message: AssistantMessage): NativeContentBloc
   return blocks;
 }
 
+/**
+ * Claude Code writes this text for a turn that ended empty. On replay it removes
+ * that turn and merges the user messages around it, so Pi's frames must too.
+ */
+function isEmptyTurnPlaceholder(message: AssistantMessage): boolean {
+  const [block] = message.content;
+  return message.content.length === 1 && block?.type === "text" && block.text === "(no content)";
+}
+
 function assistantContent(message: AssistantMessage): NativeContentBlock[] {
+  if (isEmptyTurnPlaceholder(message)) return [];
   const carrier = replayCarrier(message);
   if (carrier && projectionsEqual(assistantProjection(message), carrier.projection)) {
     return clone(carrier.message.content);

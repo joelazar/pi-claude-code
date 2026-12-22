@@ -509,3 +509,26 @@ test("keeps valid names and aliases long names without conflating shared prefixe
   });
   assert.throws(() => prepareTools([tool("probe"), tool("probe")]), /Duplicate/);
 });
+
+test("skips Claude Code's (no content) placeholder turn, with and without a carrier (#30)", () => {
+  const turn: AssistantMessage = {
+    role: "assistant",
+    api: "claude-code",
+    provider: "claude-code",
+    model: "sonnet",
+    content: [{ type: "text", text: "(no content)" }],
+    usage,
+    stopReason: "stop",
+    timestamp: 1,
+  };
+  const native = { role: "assistant" as const, content: [{ type: "text" as const, text: "(no content)" }] };
+  const carried = { ...turn, diagnostics: [makeReplayDiagnostic(native, turn) as never] };
+  for (const placeholder of [turn, carried]) {
+    const frames = prepareFrames([
+      { role: "user", content: "say nothing", timestamp: 0 },
+      placeholder,
+      { role: "user", content: "now say hi", timestamp: 2 },
+    ]);
+    assert.deepEqual(frames.map((frame) => frame.type), ["user"]);
+  }
+});
